@@ -404,8 +404,10 @@
         : '') +
       (link
         ? '<a class="btn" href="' + esc(link) + '">Pagar mi adelanto de ' + soles(d.adelanto) + '</a>'
-        : '<div class="err">No pudimos generar el enlace de pago. Escríbenos al WhatsApp 982 476 821 y lo resolvemos.</div>') +
-      '<p class="muted" style="text-align:center;margin-top:14px">También te enviamos el enlace a ' + esc(f.mail) + '.<br>' +
+        // 16-nov-2026: si Culqi no genera el enlace, el huésped tiene igual cómo pagar (antes solo veía un error y un
+        // «te enviamos el enlace a tu correo» que no era cierto).
+        : '<div class="aviso">Para asegurarla, yapea el adelanto de <b>' + soles(d.adelanto) + '</b> al Yape de Eco Mangos <b>929 790 568</b> (a nombre de Glamping Ecomangos) y avísanos por WhatsApp al <b>982 476 821</b> con tu código <b>' + esc(d.codigo || '') + '</b>.</div>') +
+      '<p class="muted" style="text-align:center;margin-top:14px">' + (link ? 'También te enviamos el enlace a ' + esc(f.mail) + '.<br>' : '') +
       'Al realizar el pago del adelanto aceptas los <span class="tyc">Términos y Condiciones</span> de Eco Mangos.</p>'
     );
   }
