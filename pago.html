@@ -87,6 +87,9 @@
 
 <!-- Culqi Checkout Custom (10-nov-2026): el Checkout V4 «dejará de estar disponible pronto» según la doc de Culqi. -->
 <script src="https://js.culqi.com/checkout-js"></script>
+<!-- 16-nov-2026: 3D Secure. En LIVE el antifraude de Culqi pide autenticar algunas tarjetas («El usuario necesita
+     autenticarse», action_code REVIEW); sin esta librería esas tarjetas se rechazaban siempre. -->
+<script src="https://3ds.culqi.com" defer></script>
 <script>
 (function(){
   var API   = 'https://meta.ijvagency.com/webhook';
@@ -275,21 +278,81 @@
     if (b){ b.disabled = false; b.textContent = 'Reintentar el pago'; }
   }
 
+  // ---------- 3D Secure (Culqi3DS) ----------
+  // Flujo: 1.er cargo con device_finger_print_id → si Culqi pide autenticar (requiere_3ds), Culqi3DS muestra el
+  // código del banco → el MISMO cargo se reenvía con authentication_3DS y el mismo device. Si la librería no cargó,
+  // se cobra como antes (sin device): las tarjetas que no piden 3DS siguen pasando.
+  function hay3DS(){ return typeof window.Culqi3DS !== 'undefined' && window.Culqi3DS; }
+  function preparar3DS(email){
+    if (!hay3DS()) return Promise.resolve('');
+    try {
+      if (typeof Culqi3DS.reset === 'function') Culqi3DS.reset();
+      Culqi3DS.publicKey = PK;
+      Culqi3DS.settings = {
+        charge: { totalAmount: info.monto_centimos, returnUrl: location.href, currency: 'PEN' },
+        card: { email: email || 'reservas@ecomangos.pe' }
+      };
+      Culqi3DS.options = { showModal: true, showLoading: true, showIcon: true,
+                           style: { btnColor: '#2D6B27', btnTextColor: '#FFFFFF' } };
+      return Promise.resolve(Culqi3DS.generateDevice()).then(function(d){ return String(d || ''); }).catch(function(){ return ''; });
+    } catch (e) { return Promise.resolve(''); }
+  }
+  function autenticar3DS(token){
+    return new Promise(function(resolve){
+      function escuchar(ev){
+        if (ev.origin !== window.location.origin) return;
+        var r = ev.data || {};
+        if (r.parameters3DS){ window.removeEventListener('message', escuchar); resolve({ ok: true, params: r.parameters3DS }); }
+        else if (r.error){ window.removeEventListener('message', escuchar); resolve({ ok: false, error: String(r.error) }); }
+      }
+      window.addEventListener('message', escuchar);
+      try { Culqi3DS.initAuthentication(token); }
+      catch (e) { window.removeEventListener('message', escuchar); resolve({ ok: false, error: '' }); }
+    });
+  }
+  function cobrar(body){
+    return fetch(API + '/ecomangos-pago-cargo', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+    }).then(function(r){ return r.json(); });
+  }
+  function resultadoCargo(res){
+    if (res && res.exito){ cargar(); }
+    else { vistaPago(info); mostrarError((res && res.mensaje) || 'El pago no pudo completarse.'); }
+  }
+  function errorDeRed(){
+    // El cobro pudo haber salido: nunca damos el pago por fallido sin verificar.
+    procesando(); esperarConfirmacion();
+  }
+
   function alResultado(){
     var C = checkout || {};
     if (C.token){
       var token = C.token.id;
+      var email = C.token.email || '';
       try { C.close(); } catch (e) {}
       procesando();
-      fetch(API + '/ecomangos-pago-cargo', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ ord: info.order_id, token: token })
-      }).then(function(r){ return r.json(); }).then(function(res){
-        if (res && res.exito){ cargar(); }
-        else { vistaPago(info); mostrarError((res && res.mensaje) || 'El pago no pudo completarse.'); }
-      }).catch(function(){
-        // El cobro pudo haber salido: nunca damos el pago por fallido sin verificar.
-        procesando(); esperarConfirmacion();
+      preparar3DS(email).then(function(device){
+        var base = { ord: info.order_id, token: token, device_id: device };
+        return cobrar(base).then(function(res){
+          if (res && res.requiere_3ds && !(device && hay3DS())){
+            vistaPago(info);
+            mostrarError('Tu banco pide una verificación adicional que no pudimos abrir. Recarga la página e inténtalo de nuevo, o paga con Yape.');
+            return;
+          }
+          if (!(res && res.requiere_3ds)) return resultadoCargo(res);
+          // El banco pide verificar: Culqi3DS abre su ventana con el código (SMS, correo o app del banco).
+          return autenticar3DS(token).then(function(a){
+            if (!a.ok){
+              vistaPago(info);
+              mostrarError('Tu banco no pudo verificar el pago' + (a.error ? ' (' + a.error + ')' : '') +
+                '. Inténtalo de nuevo, usa otra tarjeta o paga con Yape.');
+              return;
+            }
+            procesando();
+            return cobrar({ ord: base.ord, token: token, device_id: device, authentication_3DS: a.params })
+              .then(resultadoCargo, errorDeRed);
+          });
+        }, errorDeRed);
       });
     } else if (C.order){
       // Banca móvil / agente (PagoEfectivo): el huésped recibe un código y paga después; Culqi avisa por webhook.
