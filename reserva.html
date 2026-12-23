@@ -154,6 +154,45 @@
   function soles(n){ return 'S/ ' + (Number(n||0)).toFixed(2).replace(/\.00$/,''); }
   function hoyISO(){ return new Date(Date.now() - 5*3600*1000).toISOString().slice(0,10); }
   function ddmm(iso){ var m=String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m?(m[3]+'/'+m[2]+'/'+m[1]):String(iso||''); }
+
+  // ── TURNSTILE (22-dic-2026) ─────────────────────────────────────────────────
+  // Desde el 12-dic un atacante creaba reservas falsas llamando directo a registrar-reserva y hacía salir correos a
+  // cualquier dirección. Cloudflare Turnstile verifica que quien envía el formulario es una persona (casi siempre sin
+  // que lo note) y n8n valida el token en el servidor antes de registrar nada.
+  var ECO_TS_SITEKEY = '0x4AAAAAAG9VzzGdErq6n-rn';
+  var ecoTsToken = '', ecoTsId = null, ecoTsEl = null, ecoTsCargando = false, ecoTsCola = [];
+  function ecoTsCargar(cb) {
+    if (window.turnstile) return cb();
+    ecoTsCola.push(cb);
+    if (ecoTsCargando) return;
+    ecoTsCargando = true;
+    var s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    s.async = true; s.defer = true;
+    s.onload = function () { var c = ecoTsCola; ecoTsCola = []; c.forEach(function (f) { try { f(); } catch (e) {} }); };
+    document.head.appendChild(s);
+  }
+  function ecoTsMontar(el) {
+    if (el) ecoTsEl = el;
+    if (!ecoTsEl) return;
+    ecoTsToken = '';
+    ecoTsCargar(function () {
+      if (!window.turnstile) return;
+      if (ecoTsId !== null) { try { window.turnstile.remove(ecoTsId); } catch (e) {} ecoTsId = null; }
+      ecoTsId = window.turnstile.render(ecoTsEl, {
+        sitekey: ECO_TS_SITEKEY, size: 'flexible', language: 'es',
+        callback: function (t) { ecoTsToken = t; },
+        'expired-callback': function () { ecoTsToken = ''; },
+        'error-callback': function () { ecoTsToken = ''; }
+      });
+    });
+  }
+  function ecoTsUsar() {
+    var t = ecoTsToken; ecoTsToken = '';
+    if (ecoTsId !== null && window.turnstile) { try { window.turnstile.reset(ecoTsId); } catch (e) {} }
+    return t;
+  }
+
   function pintar(html){ $carg.classList.add('hide'); $vista.innerHTML=html; $vista.classList.remove('hide'); }
 
   document.getElementById('cerrarModal').addEventListener('click', function(){ $modal.classList.add('hide'); });
@@ -197,6 +236,7 @@
       '<div class="nota">Ingreso (check-in) desde las <b>2:00 p.m.</b> · Salida (check-out) hasta la <b>1:00 p.m.</b><br>' +
         'Se confirma con el <b>50% de adelanto</b>; el saldo se paga en el glamping.<br>' +
         'Al enviar tu solicitud y pagar el adelanto aceptas los <span class="tyc">Términos y Condiciones</span>.</div>' +
+      '<div id="f-ts" style="margin:12px 0;min-height:65px"></div>' +
       '<div id="f-err"></div>' +
       '<button class="btn" id="f-enviar">Continuar al pago</button>'
     );
@@ -221,6 +261,7 @@
       if (el) el.addEventListener('input', function(){ el.style.borderColor = '#d9d4c6'; });
     });
     document.getElementById('f-enviar').addEventListener('click', enviar);
+    ecoTsMontar(document.getElementById('f-ts'));
   }
 
   // Rellena lo que el agente ya sabe de la conversación, para que no lo escriba de nuevo.
@@ -361,6 +402,9 @@
         '. Para grupos más grandes escríbenos al WhatsApp 982 476 821.');
     }
 
+    if (!ecoTsToken) return error('Estamos verificando que no eres un robot. Espera un segundo y vuelve a tocar el botón.');
+    var tsTokenUsado = ecoTsUsar();
+
     var $b = document.getElementById('f-enviar');
     $b.disabled = true; $b.textContent = 'Enviando…';
     document.getElementById('f-err').innerHTML = '';
@@ -371,16 +415,18 @@
         tipo_carpa:carpa.v, fecha_llegada:lle, fecha_salida:sal, pax:n,
         ocasion:oca, canal:canal, uid:uid,
         mascota:ex('mascota'), parrilla:ex('parrilla'), refugio_amor:ex('refugio_amor'),
-        picnic_amor:ex('picnic_amor'), mariachis:ex('mariachis') })
+        picnic_amor:ex('picnic_amor'), mariachis:ex('mariachis'), cf_turnstile:tsTokenUsado })
     }).then(function(r){ return r.json(); }).then(function(res){
       var d = Array.isArray(res) ? res[0] : res;
       if (!d || d.exito !== true) {
         $b.disabled = false; $b.textContent = 'Continuar al pago';
-        return error((d && d.mensaje) || 'No pudimos registrar la reserva. Escríbenos al WhatsApp 982 476 821.');
+        ecoTsMontar();
+        return error((d && d.mensaje) ? String(d.mensaje).replace(/\s*Pídeselos al huésped\.?\s*$/, '') : 'No pudimos registrar la reserva. Escríbenos al WhatsApp 982 476 821.');
       }
       vistaExito(d, { nombre:nombre, mail:mail, carpa:carpa, lle:lle, sal:sal, pax:n });
     }).catch(function(){
       $b.disabled = false; $b.textContent = 'Continuar al pago';
+      ecoTsMontar();
       error('No pudimos conectar. Revisa tu conexión e inténtalo de nuevo.');
     });
   }
